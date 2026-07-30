@@ -1,0 +1,1227 @@
+--- START OF architecture-and-stack.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html)
+02 — Architecture & Stack
+Five services. One responsibility each.
+This separation is also literally what the "Backend as Microservices" module requires: loosely-coupled services, clear interfaces, single responsibility per service.
+Client (Next.js + Tailwind)
+↓
+Nginx + ModSecurity3 (OWASP CRS)
+WAF / reverse proxy
+↓
+gateway-svc · NestJS
+public API · JWT check · rate limit · WebSocket gateway
+↓
+auth-svc
+NestJS — users, orgs, RBAC, OAuth, 2FA
+scraper-svc
+FastAPI — PRAW ingestion, bulk CSV, → queue
+analysis-svc
+FastAPI — RAG, sentiment, LLM synthesis
+reporting-svc
+NestJS — dashboard, export, backup
+↓
+Postgres + pgvector
+org_id on every table
+Redis + BullMQ
+scrape→analyze queue, pub/sub
+Vault
+secrets
+Prometheus + Grafana
+metrics
+Tech stack & why
+Layer
+Choice
+Why
+Frontend
+Next.js + Tailwind + shadcn/ui + Recharts
+Modern React stack;
+Tailwind satisfies the mandatory CSS-framework requirement
+Gateway / Auth
+NestJS
+Enforces SOLID via DI/modules/decorators — see primer
+below
+Scraper / Analysis
+FastAPI
+Async-native — ideal for I/O-bound scraping and
+AI calls
+Reddit ingestion
+PRAW
+Official Reddit API wrapper — no custom scraping logic
+Embeddings
+sentence-transformers
+Free, local, no API cost
+LLM synthesis
+Gemini 2.5 Flash / Flash-Lite (free tier)
+Only top-10-by-
+upvotes comments per job get sent — cost stays ~zero
+Sentiment
+VADER
+Free, rule-based, no training needed
+Database
+PostgreSQL + pgvector
+One store for relational + vector data
+Queue
+Redis + BullMQ
+NestJS-native; doubles as pub/sub for WebSocket
+broadcasts
+Secrets
+HashiCorp Vault
+Required by the Cybersecurity module
+WAF
+Nginx + ModSecurity3
+Real-world standard deployment — configure rules,
+don't hand-roll
+Payments
+stripe-mock
+Simulates real Stripe API shape, zero external
+dependency
+Email (verification / GDPR)
+@nestjs-modules/mailer + Mailtrap
+Sandbox SMTP —
+visible on demo day, zero real-delivery risk
+Why these specific choices
+Why Reddit, of all sources
+Three reasons, chained: honesty — Reddit is pseudonymous, so people argue more candidly about products/competitors there than under their real name on LinkedIn; structure — subreddits already map onto market niches (r/SaaS, r/smallbusiness, r/marketing), so "which community" is basically "which segment" for free; threading — nested replies capture the counter-argument next to the claim, which is exactly the shape a SWOT/Blue-Ocean synthesis needs, unlike a flat feed of single posts.
+Why it's free — and the honest limit on that. Reddit's Data API gives 100 queries/minute per OAuth client at no dollar cost, but that free tier is explicitly restricted to non-commercial use — personal projects, research, and student work qualify; monetizing on top of it does not, without a separate paid commercial agreement. For this project (a school build, not a real paying product) that's exactly the right fit. Worth saying out loud in the pitch: if this ever became a real commercial SaaS, the Reddit data layer would need Reddit's paid commercial tier at that point — an honest scope boundary, not a gap in the plan.
+For contrast: X/Twitter's API has no free tier at all for new developers as of 2026 — it's pay-per-use from the first read. That's part of why Reddit is the right data source here, not just a cheaper one.
+Why PRAW specifically
+PRAW (Python Reddit API Wrapper) is Reddit's most widely used, actively maintained client library — it handles the OAuth2 dance, rate-limit backoff, and pagination for you, which is the same "use the ready tool, don't rebuild it" principle behind sentence-transformers and VADER elsewhere in this stack. It also has an async variant (asyncpraw) that fits scraper-svc's async FastAPI style directly. One practical note worth acting on early: Reddit now gates new API access behind an approval step, and unauthenticated scraping (the old .json trick) stopped working in 2026 — so registering the app (a "script"-type app at reddit.com/prefs/apps) should happen in week 1, not week 4, in case approval takes a few days.
+Why reporting-svc is NestJS, not FastAPI
+Its two jobs — serving dashboard data to the Next.js frontend, and triggering scheduled backups — favor NestJS for two concrete reasons: it can share TypeScript types (DTOs) directly with the Next.js frontend, which matters most for exactly the service with the most frontend surface area; and @nestjs/schedule makes the backup/DR cron job a few decorator lines instead of a separate scheduler. It also keeps the architecture's story clean: NestJS owns the synchronous "app layer" (gateway, auth, reporting), FastAPI owns the async "data/AI pipeline layer" (scraper, analysis) — a split by concern, not an arbitrary language choice, which is a stronger answer to "why this stack per service" than "we just picked one."
+Why stripe-mock doesn't add Go to your stack
+Worth clearing up directly: Stripe's official stripe-mock tool is written in Go internally, but nobody on the team ever writes or sees Go code. It ships as a prebuilt Docker image (stripe/stripe-mock) that just runs as one more container in docker-compose.yml — the same way Postgres (written in C) or Redis (also C) sit in your stack today without anyone writing C. Your services talk to it over plain HTTP, using the official stripe npm package in NestJS or stripe pip package in Python, pointed at the mock's local URL instead of the real Stripe API. Since payments aren't a scored module in the subject at all, keep usage minimal — one or two endpoints (e.g. create a checkout session) is enough to show the integration pattern without spending real build time on it.
+Why Gemini Flash specifically, and the rate-limit gotcha
+Use Gemini 2.5 Flash or Flash-Lite , not Pro — Google moved Pro behind billing entirely in April 2026, so it's no longer free at any volume. Flash/Flash-Lite's free tier runs roughly 10–15 requests/minute and ~1,500requests/day , reset at midnight Pacific time. Since each analysis job needs exactly one synthesis call (the top-10 comments, batched into one prompt), a five-person team demoing occasionally won't come close to the daily cap — the per-minute limit is the one to actually handle, with basic retry/backoff on a 429. One real trap worth avoiding: don't enable billing on this project — doing so removes the free tier entirely for that project, even for calls that would have fit inside it. Keep the class project on its own billing-disabled Google Cloud project.
+Who owns the mailer
+auth-svc — it already owns the user/signup lifecycle, so email verification links live there naturally. GDPR confirmation emails (data export/deletion) also route through auth-svc, since it's the service that holds user identity, even though the underlying data being exported spans multiple services' tables.
+Next.js, shadcn/ui, GSAP — and whether all three earn their place
+Next.js instead of plain React is a fine swap — it still counts as the frontend half of the mandatory Framework module, same tier as React (per the subject, Next.js only counts as both frontend and backend if its own backend/API-route capabilities are actually used — since NestJS/FastAPI stay the real backend here, Next.js is doing frontend duty only, not a bonus over React). Expect most of the app to live in Client Components (dashboards, forms, WebSocket-driven live updates) rather than leaning on SSR — that's normal for a behind-auth SaaS dashboard, not a gap.
+shadcn/ui is worth using, and worth understanding what it actually is: not an installed package, but a CLI that copies component source (built on Radix primitives, styled with Tailwind) directly into the repo — the team owns and can edit every component instead of fighting an opaque library. Pairs naturally with Tailwind, which is already the mandatory CSS choice, and it's genuinely one of the more in-demand frontend combinations to have on a resume right now.
+GSAP is the one to be honest about: it's not tied to any scored module, and the frontend owner already carries the single largest workload on the team — every screen across roughly 18 modules' worth of UI. Treat it as optional polish (a transition here, a chart reveal there), not a real time commitment — the same "visible but not required" bucket as the lower-priority items on Visibility Paradox, not a priority to protect.
+Recharts stays , and it's a clean fit rather than a conflict — shadcn/ui's own official chart components are built directly on top of Recharts, so nothing needs to be swapped out.
+NestJS, Express, and Fastify — the short version
+Per the subject's own definition, Express, Fastify, and NestJS all count as backend frameworks (unlike libraries such as Lodash or Axios). Architecturally though, NestJS sits one layer above the other two: under the hood it uses Express (default) or Fastify (swappable, for performance) as its HTTP adapter — the low-level request/response handling. On top of that, NestJS adds the actual architecture: modules, dependency injection, decorators, guards, interceptors, pipes — the same philosophy Angular applies on the frontend. Learning NestJS means learning Express/Fastify fundamentals plus the enterprise patterns (DI, SOLID, layered architecture) that companies hire for. Using NestJS alone already satisfies the "backend framework" module — no need to separately justify Express.
+Auth methods — OAuth, 2FA, email verification
+OAuth (42 API)
+Passport's passport-42 strategy in NestJS — more authentic than Google/GitHub given the school context, and evaluators recognize it instantly.
+2FA (TOTP)
+Standard authenticator-app flow: generate a secret, show a QR code, verify a 6-digit code on login. otplib in NestJS handles the TOTP math.
+Email verification
+Not a scored module on its own — strengthens the mandatory auth baseline. Two variants, same backend:
+Variant
+How it works
+Link
+Signup generates a token, stored against the user with
+emailVerified: false. Email contains /verify?token=XYZ; a `GET
+/auth/verify` route checks it and flips the flag.
+OTP
+Same infra, but a 6-digit code is generated instead of a link token.
+User submits it via POST /auth/verify-otp. Better for mobile-first UX;
+identical backend cost.
+Sending: @nestjs-modules/mailer (wraps Nodemailer) pointed at Mailtrap in dev — captures the email in a sandbox inbox you can show live at the defense, no real mail server needed.
+Next: Modules & Scoring →
+--- END OF architecture-and-stack.html ---
+--- START OF data-lifecycle.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+07 — Data Lifecycle
+One keyword's whole journey.
+The Architecture & Stack page shows the system's layout. This page traces a single request through it, step by step, service by service — the view that's easiest to demo and easiest for a new teammate to follow end to end.
+Read this alongside Modules & Scoring: notice how almost every claimed module falls directly out of a step below, rather than being bolted on. That's the "organic fit" test from [Idea & Pitch](idea-and- pitch.html), made concrete.
+The 15 steps
+01gateway-svc
+User submits a target. An org member types a keyword or subreddit into the Next.js dashboard, or bulk-uploads a CSV of several at once. The frontend calls POST /api/jobs on gateway-svc's Public API.
+02gateway-svc
+Validate and authorize. gateway-svc checks the JWT (issued by auth-svc), checks RBAC — does this user's role allow creating jobs in this org — and validates the input shape. Invalid input is rejected here, on both frontend and backend, per the mandatory form-validation requirement.
+03gateway-svc → Redis
+Job queued. A job row is created in Postgres (status: queued), and a scrape message goes onto the BullMQ queue with {jobId, orgId, target}. gateway-svc's WebSocket gateway broadcasts job:queued immediately, so the dashboard updates without a page refresh — Real-time and Notification modules, both already at work here.
+04scraper-svc
+Worker picks it up. A BullMQ worker in scraper-svc dequeues the job when free, flips status to running in Postgres — another WebSocket broadcast follows.
+05scraper-svc + PRAW
+Reddit is queried. The registered OAuth "script" app, via PRAW, pulls posts/comments for the target — text, author, upvote score, timestamp — respecting the 100 QPM free-tier ceiling.
+06scraper-svc → Postgres/Redis
+Raw data lands, work hands off. Comments are written into an org_id-scoped table. An analyze message goes onto the queue with the batch's comment IDs — decoupling scraping from analysis is the message-queue pattern from Workflow & Prereqs' vocabulary section, in practice.
+07analysis-svc
+Worker picks it up. analysis-svc dequeues the analyze job.
+08analysis-svc + VADER
+Sentiment scored. Each comment gets a compound sentiment score, stored alongside it in Postgres — feeds the Sentiment Analysis module and the dashboard's sentiment view.
+09analysis-svc + sentence-transformers
+Embeddings generated. Each comment's text is embedded (free, local) and stored in a pgvector column. Not queried yet at this point — storage only. See the RAG follow-up branch below for where these vectors actually get read.
+10analysis-svc
+Ranked, trimmed, and enriched. Comments are ranked by Reddit upvote score; the top 10 are selected — the rule agreed on Architecture &Stack. Before synthesis, each one is packaged with a small context canvas, not sent as bare text:
+Field
+Source
+Why it's there
+Comment text
+PRAW (already scraped)
+The actual claim or complaint
+Upvote score
+PRAW (already scraped)
+Why this comment was picked over the
+others
+Thread / subreddit context
+PRAW (already scraped)
+What conversation it sits
+inside
+Inferred intent / goal
+Generated in the same Gemini call (step 11) — not a
+separate pipeline stage
+What the commenter actually wants, not just what they
+wrote
+Four fields, three already free from scraping — the only new thing is asking Gemini to note intent as part of the same synthesis prompt, not a new service or step.
+11analysis-svc + Gemini Flash
+Synthesis — not retrieval. Worth being precise here: this step doesn't touch pgvector. It's synthesis over the pre-selected top-10 (ranked by upvotes in step 10), not a semantic search. The enriched top-10 go to Gemini 2.5 Flash/Flash-Lite (free tier) in one call using two prompt templates back to back — skills/swot.md and skills/blue-ocean.md, each a structured instruction set for that specific framework, not one improvised prompt. One call, two frameworks, kept as separate files so either can be revised without touching the other.
+The actual RAG loop — a branch, not a numbered step. This is what pgvector is really for, and it's on-demand, not part of the automatic per-job pipeline above: on the finished report page, Amine can type a follow-up question ("what do people say about pricing specifically?"). That question gets embedded the same way the comments were, analysis-svc runs a pgvector similarity search against that job's stored embeddings, the top-5 semantically closest comments come back — not the highest-upvoted ones, the most relevant ones — and those go to Gemini with the question for an answer. One new endpoint, reusing embeddings and the Gemini wiring that already exist. This is the part of the module that's genuinely "users can ask questions and get relevant answers," per the subject's own wording for the RAG module — the automatic SWOT/Blue-Ocean report alone doesn't satisfy that line by itself.
+12analysis-svc → Postgres
+Report stored, job done. The synthesized report is saved, linked to the job/org. Status flips to done, published over Redis pub/sub — gateway-svc's WebSocket picks it up and the dashboard shows a completion toast.
+13reporting-svc
+Dashboard reads it. On load, reporting-svc aggregates sentiment scores and reports from Postgres and serves JSON to the Next.js/Recharts dashboard — the Analytics Dashboard module.
+14reporting-svc
+Export, on demand. A click generates CSV/JSON/XLSX from the same underlying data — the Data Export/Import module.
+15reporting-svc → S3
+Backup, on schedule. Relevant tables are dumped to S3 periodically or via an admin trigger — the Backup + DR module.
+Not single steps — cross-cutting the whole flow: Nginx + ModSecurity sits in front of every request above; Vault supplies every secret every service above needs at runtime; RBAC (step 2) is checked on more than just job creation — it gates every org-scoped action across all 15 steps.
+← Back to overview
+--- END OF data-lifecycle.html ---
+--- START OF glossary.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+11 — Glossary
+Every keyword, A to Z.
+One flat list across frontend, backend, DevOps, and the database — for when someone says a term and you want the one-line answer without hunting through pages.
+Term
+Meaning here
+API contract
+The agreed shape of a request/response, decided up front so
+services can be built in parallel against a stub.
+auth-svc
+NestJS service owning users, orgs, RBAC, OAuth, 2FA. Mehdi.
+Backup/DR
+Automated database dump to S3 plus a restore path. Oussama.
+Blue Ocean Strategy
+Eliminate/Reduce/Raise/Create — a framework for
+finding market gaps instead of head-on competition.
+BullMQ
+The Redis-backed job queue library handling scrape/analyze jobs
+and scheduled (monitoring) jobs.
+Component
+A reusable piece of UI in React/Next.js — e.g. a chart, a
+form, a dialog.
+Context canvas
+The small structured record (text, upvotes, thread
+context, inferred intent) built for each top-10 comment before synthesis.
+CI
+Continuous Integration — here: gitleaks + Docker build check +
+Dependabot on every PR.
+Contract-first development
+Agreeing the API shape before writing logic,
+so services can be built in parallel against stubs.
+Dependency Injection (DI)
+NestJS's mechanism for supplying a class's
+dependencies from outside it — what makes SOLID's "D" concrete here.
+Docker Compose
+The single file wiring all five services' Dockerfiles
+into one multi-container app. Hamza.
+DTO
+Data Transfer Object — a typed shape for data moving between layers,
+shareable between NestJS and the Next.js frontend.
+Embeddings
+Text converted to a list of numbers capturing meaning, via
+sentence-transformers, stored in pgvector.
+FastAPI
+Async-native Python framework powering scraper-svc and analysis-
+svc.
+Fastify
+An alternative HTTP adapter NestJS can use instead of Express —
+not used here, but swappable.
+gateway-svc
+NestJS service — public API, JWT check, rate limiting,
+WebSocket gateway. Youssef.
+GDPR
+Data-request/deletion module — confirmation emails via the mailer,
+data queries across services.
+Gemini Flash/Flash-Lite
+The free-tier LLM used for synthesis. Not Pro —
+Pro lost its free tier in April 2026.
+Hook
+A React function (e.g. useState, useEffect, or a TanStack Query
+useQuery) that lets a component tap into state or lifecycle.
+Job
+One unit of work on the queue — a scrape request or an analyze
+request, tracked with a status (queued/running/done).
+JWT
+JSON Web Token — how gateway-svc verifies a request is from a
+logged-in user without calling auth-svc every time.
+Kanban
+The Backlog/In Progress/Review/Done board — Jira (free tier), set
+up by Hamza.
+Microservice
+An independently deployable service owning one
+responsibility, talking to others over the network.
+Migration
+A versioned, scripted change to the database schema — owned by
+Oussama across all services' tables.
+ModSecurity
+The WAF engine running in front of gateway-svc via Nginx,
+using the OWASP Core Rule Set. Madani.
+NestJS
+The backend framework for gateway-svc, auth-svc, reporting-svc —
+built on Express by default.
+Next.js
+The frontend framework — React plus routing, used here mostly in
+Client Component mode.
+OAuth
+Remote login via a third party — here, the 42 API strategy.
+pgvector
+The Postgres extension storing embeddings and enabling
+similarity search — used by the RAG follow-up question feature.
+PRAW
+Python Reddit API Wrapper — the library scraper-svc uses to talk to
+Reddit.
+PRD
+Product Requirements Document — this site collectively serves that
+function; no separate file needed unless the PO wants one.
+Prometheus + Grafana
+Metrics collection and dashboards. Hamza.
+Public API
+The secured, rate-limited, documented REST surface on
+gateway-svc. Youssef.
+Queue
+Redis + BullMQ — where jobs wait to be picked up by a worker.
+RAG
+Retrieval-Augmented Generation — here, specifically the follow-up-
+question feature (embed the question, similarity search, generate an answer),
+not the automatic report.
+RBAC
+Role-Based Access Control — what a user can see or do, based on an
+assigned role.
+reporting-svc
+NestJS service — dashboard aggregation, export, backup
+trigger. Oussama.
+Reverse proxy
+Nginx, sitting in front of gateway-svc, inspecting traffic
+before it reaches the app.
+scraper-svc
+FastAPI service — PRAW ingestion, 4 scrape modes, bulk CSV
+upload. Madani.
+Sentiment analysis
+VADER scoring each comment's emotional tone — runs in
+analysis-svc.
+shadcn/ui
+Accessible Tailwind components copied into the repo via CLI,
+not installed as an opaque package.
+SOLID
+Five design principles — full mapping to this project on [Workflow
+& Prereqs](team-workflow-and-prereqs.html).
+Stub
+A fake version of another service's endpoint, returning realistic
+dummy data, so you can build against it before the real thing exists.
+SWOT
+Strengths/Weaknesses/Opportunities/Threats — the core synthesis
+framework, one of two skill-file prompts sent to Gemini.
+TanStack Query
+Frontend data-fetching/caching library — optional but
+recommended, pairs with WebSocket-triggered cache invalidation.
+Top-10 ranking
+Selecting the 10 highest-upvoted comments per job for
+synthesis — a selection rule, not retrieval.
+Upvote score
+Reddit's own engagement signal — the ranking basis for the
+top-10, pulled directly via PRAW.
+VADER
+The rule-based sentiment scoring library — free, no training
+required.
+Vault
+HashiCorp Vault — where every service's secrets are fetched at
+runtime, never hardcoded. Madani.
+WAF
+Web Application Firewall — Nginx + ModSecurity, in front of gateway-
+svc. Madani.
+WebSocket
+The persistent connection gateway-svc uses to push live job-
+status and notification updates to the frontend.
+Worker
+The process inside a service (scraper-svc, analysis-svc) that
+dequeues and processes a job.
+← Back to overview
+--- END OF glossary.html ---
+--- START OF idea-and-pitch.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html)
+01 — Idea & Pitch
+The idea, and why it survives scrutiny.
+What we're building
+A multi-tenant social-intelligence SaaS: an organization submits keywords or subreddits to monitor, and gets back structured market/competitor intelligence — sentiment trends, SWOT-style synthesis, exportable reports — instead of a person manually reading hundreds of Reddit threads.
+Standing on the shoulders of giants: we're not inventing scraping, sentiment analysis, or SWOT/Blue Ocean frameworks from scratch. Real social- listening products (Brandwatch, Sprinklr, Meltwater-style tools) and consulting firms already use these patterns daily. Our job is architecting a clean, modern implementation of proven patterns — not reinventing strategy theory. Anything here is a starting point; if the team wants to adjust the target market or framing later, that's fine.
+The 5-question validation canvas
+Staff explicitly reject ideas that are repetitive or don't solve a real problem. Run every candidate idea — including this one — through these 5 questions before pitching.
+Question
+Our answer
+Who exactly, and how painful?
+Solo founders / small growth teams who need
+competitor & market signal from Reddit but don't have time to read hundreds of
+comments.
+What do they do today instead?
+Manual scrolling, or generic social-listening
+tools that are enterprise-priced and not Reddit-specific.
+Module-fit — organic or bolted on?
+Every claimed module maps to something the
+product actually needs (see Modules & Scoring) — not glued on for points.
+Technical ceiling?
+RAG pipeline, multi-tenant RBAC, real-time job pipeline,
+microservices, WAF/secrets management — real complexity, not "call an API and
+template the output."
+Distinctiveness?
+Reddit-specific + SWOT/Blue-Ocean framing is narrower and
+more defensible than a generic "social media dashboard."
+Use this on every teammate's pitch too — including ideas that sound obviously good. An idea that fails 2+ of these (e.g. a generic "website generator" — heavily saturated, hard to justify real-time/chat/collab modules organically) should lose to one that survives the canvas better, regardless of whose idea it was.
+One-page pitch (for staff, week 1)
+Social Intelligence Platform — idea validation
+Problem: small teams and solo founders need to understand what people are actually saying about their market/competitors on Reddit, but manual research doesn't scale past a few keywords.
+Solution: a multi-tenant platform where an org submits scrape targets, and gets sentiment-scored, AI-synthesized SWOT-style reports back — with a live dashboard, exportable data, and real-time job status.
+Why not repetitive: we're not building another generic dashboard/CRUD app or a "website generator" — the product has a specific data pipeline (scrape → embed/retrieve → LLM synthesis) with real technical depth across 5 independent services.
+Module coverage (headline): Organization system & RBAC (User Mgmt), real- time + Public API (Web), Simple RAG (AI), WAF + Vault (Cybersecurity), Microservices + Monitoring (DevOps), Analytics Dashboard (Data). 14-point floor comfortably covered, buffer modules identified.
+Team & roles: 5 members, roles (PO / PM / Tech Lead / Developers) to be confirmed once the team has discussed strengths — see Workflow & Prereqs.
+Next: Architecture & Stack →
+--- END OF idea-and-pitch.html ---
+--- START OF index.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+Team planning draft — subject to team discussion
+A social-intelligence SaaS,
+built on five services that don't wait on each other.
+Reddit-sourced market & competitor intelligence for small teams — sentiment, SWOT-style synthesis, exportable reports. This site is the working plan: idea, architecture, module scoring, timeline, and the shared workflow, split into pages so nobody's blocked reading what someone else owns.
+5
+team members
+2 + 8
+prep weeks + build weeks
+14 / 28
+required / claimed points
+5
+independent microservices
+Read next
+01 Idea & Pitch What we're building, who it's for, and the one-pager forstaff validation before we start. 02 Architecture &Stack The five services, shared infra, tech choices and why, plus auth methods(OAuth, 2FA, email verify). 03 Modules &Scoring Every module we're claiming, what's core vs. cuttable, and exactlywhat it takes to hit 125. 04 Timeline &Milestones Week-by-week plan, what's parallel vs. what needs everyone syncing,and how we avoid blocking. 05 Workflow &Prereqs Git/enterprise practices tied to what the subject actually asks for,and what everyone should know before week 1. [ 06 Visibility Paradox Which bonus modules to add or cut — a 2×2 canvas weighing effort against how visible the payoff actually is. ](visibility- paradox.html) [ 07 Data Lifecycle One keyword's full journey — from user submission through scraping, sentiment, RAG, and storage. ](data- lifecycle.html) [ 08 User Journey A real founder's afternoon, step by step — the version for convincing staff and teammates, not engineers. ](user- journey.html) [ 09 Team & Roles Who's actually on the team, who owns which service, and infra split into named, non-overlapping slices. ](team-and- roles.html) [ 10 Notes Running answers to specific questions — Public API, Dockerfiles, File Upload, and whatever comes up next. ](notes-and- clarifications.html) 11 Glossary Every keyword, A to Z — frontend, backend,DevOps, and database, in one flat list.
+On team roles: nothing here is fixed. A rough split (two people leaning frontend/devops, the rest on backend services) is a reasonable starting guess, not an assignment — the actual split should happen once the team is together and can talk about who's strongest where. Every page here is written so it still makes sense regardless of who ends up owning what.
+Working draft — bring this alongside the subject PDF and evaluation sheet.
+--- END OF index.html ---
+--- START OF modules-and-scoring.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+03 — Modules & Scoring
+What it actually takes to hit 125.
+The real math
+Re-verified directly against both source documents, since this is worth getting exactly right. The evaluation sheet's 100 base points already require the 14-module floor, checked twice ("Module Points" and "Final Module Count"). The 25-point bonus section is separate, only unlocks "if the mandatory parthas been entirely and perfectly done," and tracks extra validated module points 1:1 — every point above 14 adds one point to the final score, not just specific milestones.
+The formula, plainly:
+final score = 100 (if the base is perfect) + min(claimed points − 14, 25)
+So 100 is not "failing" and 125 is not the realistic target — 100 is a complete, successful score on its own (the mandatory part done well). Bonus is a bonus, and it scales smoothly: claiming 3 extra points earns 3 extra points on the final score, not "not enough to matter."
+Total claimed & validated| Bonus (capped at 25)| Final score (if base is perfect) ---|---|--- 14 (floor only)| 0| 100 / 125 20| 6| 106 / 125 28 (this plan)| 14| 114 / 125 39| 25 (cap reached)| 125 / 125
+Don't chase 125. Reaching the literal cap needs 39 total validated module points — nearly 3× the floor, all perfect, all defended live. Aim to nail the 100 base completely, bank a comfortable buffer (this plan's 28 claimed points), and treat anything beyond that as genuinely optional. A smaller, fully-working set beats a larger set with one broken module in front of evaluators — a claimed-but-broken module scores 0 either way, so over-claiming is pure downside.
+How each module actually gets checked: per the eval sheet's "Major Modules" / "Minor Modules" criteria, evaluators ask the team to demonstrate each claimed module individually , verify it's functional, and check its dependencies are met. Non-functional or incomplete = 0, regardless of how much work went in. This is why the tiers below matter — know exactly what you're claiming and why.
+Mandatory vs. bonus
+Tagged by how safe each is to keep. MANDATORY is the 14-point floor — falls out of the architecture itself, building the product as designed basically gives you these for free. BONUS · KEEP is cheap and reinforces the story — keep unless truly desperate. BONUS · CUT-FIRST is the order to drop things in if week 7 gets tight.
+MANDATORY — the 14-point floor (falls out of the architecture)
+Module
+Type
+Category
+Pts
+Framework (frontend + backend)
+Major
+Web
+2
+Backend as Microservices
+Major
+DevOps
+2
+Organization system
+Major
+User Mgmt
+2
+Simple RAG
+Major
+AI
+2
+WAF/ModSecurity + Vault
+Major
+Cybersecurity
+2
+Real-time features
+Major
+Web
+2
+Public API
+Major
+Web
+2
+Subtotal
+14
+BONUS · KEEP — cheap, high-value, keep unless desperate
+Module
+Type
+Category
+Pts
+Effort
+Advanced Permissions (RBAC)
+Major
+User Mgmt
+2
+Low
+Monitoring (Prometheus + Grafana)
+Major
+DevOps
+2
+Medium
+Analytics Dashboard
+Major
+Data & Analytics
+2
+Medium-High
+Sentiment Analysis (VADER)
+Minor
+AI
+1
+Low
+Notification System
+Minor
+Web
+1
+Low
+Health check + Backup + DR
+Minor
+DevOps
+1
+Low
+Subtotal
+9
+BONUS · CUT-FIRST — optional, drop in this order if time runs short
+Order
+Module
+Type
+Category
+Pts
+Effort
+1
+GDPR compliance
+Minor
+Data & Analytics
+1
+Low
+2
+2FA
+Minor
+User Mgmt
+1
+Medium
+3
+File Upload (bulk CSV targets)
+Minor
+Web
+1
+Low
+4
+Data Export/Import
+Minor
+Data & Analytics
+1
+Low
+5
+OAuth (42 API)
+Minor
+User Mgmt
+1
+Low-Medium
+Subtotal
+5
+14 + 9 + 5 = 28 points claimed
+Why GDPR made the cut as "one more module": it reuses the exact email infrastructure already being built for email verification (confirmation emails for data requests/deletion), so it's nearly free once that's in place. Still ranked first to drop since it's the newest, least load-bearing addition.
+Deferred, not claimed: ELK stack (log management) was considered and set aside — Elasticsearch alone typically wants 2GB+ heap, and stacking it on shared/resource-limited dev machines on top of everything above isn't worth the risk. Can be revisited as a stretch goal only if week 7 has real spare time.
+--------------------------------------------------------------------------------
+Why each module — cited, with the interview angle
+For every module: the exact subject/eval-sheet hook it satisfies, and where it's likely to come up when someone asks about this project in an interview.
+MANDATORY
+Framework (frontend + backend) Major 2pts
+Why: Subject IV.1 — using a frontend and backend framework together is explicitly the Major version of this module.
+Interview: "used Next.js (React) + NestJS in a production-style build" maps directly onto the stacks most job postings actually name.
+Backend as Microservices Major 2pts
+Why: Subject IV.7 — loosely-coupled services, clear interfaces, one responsibility per service.
+Interview: service-boundary and inter-service-communication questions are core system-design interview material.
+Organization system Major 2pts
+Why: Subject IV.3 — create/edit/delete orgs, add/remove members, scoped org actions.
+Interview: "how would you design tenant isolation" is a classic SaaS system- design question — this gives a real, built answer.
+Simple RAG Major 2pts
+Why: Subject IV.4 — retrieval + context-aware generation over a real dataset.
+Interview: RAG is currently one of the highest-demand AI-engineering skills — the strongest single anchor for AI-track applications.
+WAF/ModSecurity + Vault Major 2pts
+Why: Subject IV.5 — hardened WAF configuration plus centralized, encrypted secrets management.
+Interview: "how do you manage secrets across services" is a standing DevOps/Security interview question.
+Real-time features Major 2pts
+Why: Subject IV.1 — live updates across clients, graceful connect/disconnect, efficient broadcasting.
+Interview: "design a live notification/status system" shows up in both frontend and backend rounds.
+Public API Major 2pts
+Why: Subject IV.1 — secured API key, rate limiting, documentation, 5+ REST endpoints.
+Interview: REST conventions, auth, and rate limiting come up in nearly every backend interview.
+BONUS · KEEP
+Advanced Permissions (RBAC) Major 2pts
+Why: Subject IV.3 — user CRUD, role management, role-gated views/actions.
+Interview: RBAC design is one of the most commonly asked backend/security questions.
+Monitoring (Prometheus + Grafana) Major 2pts
+Why: Subject IV.7 — metrics collection, exporters, custom dashboards, alerting rules.
+Interview: observability is a named keyword on nearly every DevOps/SRE job posting.
+Analytics Dashboard Major 2pts
+Why: Subject IV.8 — interactive charts, real-time updates, export, filterable date ranges.
+Interview: dashboard/data-viz work demonstrates product sense in both frontend and full-stack rounds.
+Sentiment Analysis (VADER) Minor 1pt
+Why: Subject IV.4 — sentiment analysis for user-generated content.
+Interview: shows "know when to use a ready library vs. build custom" judgment, without overclaiming ML depth.
+Notification System Minor 1pt
+Why: Subject IV.1 — complete notifications for all creation/update/deletion actions.
+Interview: event-driven notification design is a common product + backend interview topic.
+Health check + Backup + DR Minor 1pt
+Why: Subject IV.7 — health/status page with automated backups and disaster- recovery procedures.
+Interview: "what's your disaster recovery plan" is a classic SRE/DevOps interview question.
+BONUS · CUT-FIRST
+GDPR compliance Minor 1pt
+Why: Subject IV.8 — data requests, confirmed deletion, readable export, confirmation emails.
+Interview: data-privacy/compliance awareness increasingly comes up for EU- facing or enterprise roles.
+2FA Minor 1pt
+Why: Subject IV.3 — a complete two-factor authentication system.
+Interview: security-conscious auth design is a recurring backend/security interview topic.
+File Upload Minor 1pt
+Why: Subject IV.1 — validated uploads (client + server), secure storage, access control.
+Interview: secure file handling is a common backend take-home / live-coding scenario.
+Data Export/Import Minor 1pt
+Why: Subject IV.8 — multi-format export, validated import, bulk operations.
+Interview: adjacent to data-engineering/ETL questions — "how would you handle bulk data" scenarios.
+OAuth (42 API) Minor 1pt
+Why: Subject IV.3 — remote OAuth 2.0 authentication (Google, GitHub, 42, etc.).
+Interview: OAuth/JWT flows are near-guaranteed technical-round questions.
+--------------------------------------------------------------------------------
+Building bonus modules? Do it in this order
+Ranked easiest → hardest to implement — not the same as "least valuable." Use this order if there's spare capacity to bank points; if week 7 gets tight, whatever hasn't been reached yet at the bottom of this list is what gets cut, not necessarily what's "last" here.
+#
+Module
+Pts
+Effort
+Why it's easy
+1
+Advanced Permissions (RBAC)
+2
+Low
+auth-svc already needs users/roles for
+Organization system
+2
+Notification System
+1
+Low
+Reuses the WebSocket infra already built for
+Real-time
+3
+Sentiment Analysis
+1
+Low
+One library call (VADER)
+4
+Backup + DR
+1
+Low
+A script + S3 SDK call, ~2 hours
+5
+Data Export/Import
+1
+Low
+Thin wrapper (pandas/exceljs) around data that
+already exists
+6
+File Upload
+1
+Low
+Reuses the existing job queue for bulk CSV targets
+7
+GDPR compliance
+1
+Low
+Reuses the email infra built for verification
+8
+OAuth (42)
+1
+Low-Med
+Well-documented Passport strategy
+9
+Monitoring (Prometheus+Grafana)
+2
+Medium
+Exporters across 5 services +
+dashboard config
+10
+2FA
+1
+Medium
+TOTP + QR code + recovery-flow edge cases
+11
+Analytics Dashboard
+2
+Med-High
+Real frontend + aggregation work — but
+central to the product story, don't deprioritize just because it's harder
+Next: Timeline & Milestones →
+--- END OF modules-and-scoring.html ---
+--- START OF notes-and-clarifications.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+10 — Notes & Clarifications
+Running answers to specific questions.
+A catch-all, on purpose — some questions don't belong to one page, and forcing them into one wastes more effort than just answering them here.
+Who owns the Public API, and what is it?
+Owner: Youssef, gateway-svc. It's the module requiring a secured, documented, rate-limited REST surface with 5+ endpoints (subject IV.1) — in this architecture that's naturally gateway-svc's job, since it's already the single entry point everything routes through. "Public" means external tools could call it with an API key, not that it's unauthenticated — jobs, reports, and org data each get their own endpoint under it.
+Dockerfiles — who writes what?
+Each service owner writes their own service's Dockerfile — they know their own runtime and dependencies best. Hamza owns the one docker-compose.yml that wires all five Dockerfiles together into a single multi-container app. Standard split: individual Dockerfiles are per-service, orchestration is centralized.
+What is File Upload actually for?
+Not uploading Reddit data — that comes in automatically through scraping. It's the opposite direction : bulk-uploading a CSV of targets to scrape (e.g. 30 keywords or subreddits at once) instead of typing them in one at a time. Lives entirely in scraper-svc, since it's just a different way to fill the same job queue that a single manual submission already fills.
+← Back to overview
+--- END OF notes-and-clarifications.html ---
+--- START OF team-and-roles.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+09 — Team & Roles
+Who owns what.
+Five people, five services, "infra" turned into named slices instead of a shared blob — so nothing sits ownerless.
+Dev
+Primary
+Infra slice
+Prep focus
+Hamza
+Frontend — Next.js, Tailwind, shadcn/ui
+Docker Compose orchestration + Prometheus/Grafana + CI pipeline (gitleaks, build check, Dependabot)
+Next.js/React, Tailwind, Docker, Recharts + TanStack Query
+Mehdi
+auth-svc — users, orgs, RBAC, OAuth, 2FA
+Devops with Hamza — flexible, not a fixed obligation
+NestJS, JWT/OAuth basics, Git
+Madani
+scraper-svc — PRAW, 4 scrape modes, bulk CSV
+WAF/ModSecurity + Vault — the full Cybersecurity module, one owner
+Python/FastAPI, PRAW, HTML/CSS
+Youssef
+gateway-svc + analysis-svc — routing, real-time, RAG pipeline
+—
+NestJS + FastAPI both, system-design vocabulary
+Oussama
+reporting-svc — dashboard data, export
+Database ownership — schema, migrations, pgvector indexing across all services — plus S3 backup/DR
+NestJS, Postgres + pgvector
+Mehdi stays deliberately light: auth-svc only, no second commitment — he's joining with less schedule room than the rest of the team, so the devops pairing with Hamza is explicitly opt-in, not assigned work. If he has time and wants to, great; if not, nothing is blocked, since Hamza already owns that slice outright.
+Why infra landed this way: WAF/Vault pairs with Madani's scraper-svc since it's the service making the most external calls (Reddit) and therefore the most exposed surface. Database ownership pairs with reporting's heaviest read/aggregation queries — and directly answers the eval sheet's "Database Design" criterion with one clear person who can walk through the schema. Backup/DR moved with it, since backing up the database is fundamentally a database task. Docker/CI + monitoring both sit with Hamza, since he asked for them directly. Still open to change — bring it to the team, not a done deal.
+Still worth watching: gateway-svc + analysis-svc under one person is two named services where everyone else has one — see the full fairness read in chat before treating this table as final.
+Cross-reference: service details on [Architecture & Stack](architecture-and- stack.html), weekly schedule on [Timeline & Milestones](timeline-and- milestones.html), what to study before week 1 on [Workflow & Prereqs](team- workflow-and-prereqs.html).
+Onboarding prompt — paste this into a fresh AI chat
+For any teammate who wants AI help and wants it to actually know the project first. Attach this site's pages (or paste their content) alongside it.
+You're helping a member of a 5-person student team building a Reddit-based
+market/competitor-intelligence SaaS for the ft_transcendence project at 1337
+(42 Network) — an 8-week build, evaluated against a fixed subject and
+scoring rubric (attach both if you have them).
+
+Team: Hamza (frontend — Next.js/Tailwind/shadcn/ui, plus Docker/CI and
+monitoring), Mehdi (auth-svc — users/orgs/RBAC/OAuth/2FA, deliberately light
+schedule), Madani (scraper-svc — PRAW/4 scrape modes, plus WAF/Vault),
+Youssef (gateway-svc + analysis-svc — routing, real-time, RAG pipeline),
+Oussama (reporting-svc — dashboard/export, plus database ownership).
+
+Stack: Next.js, NestJS, FastAPI, PostgreSQL+pgvector, Redis+BullMQ, Docker
+Compose. Full architecture, module list, and timeline are in the attached
+pages — read them before answering anything project-specific.
+
+Important: we are LEARNING these frameworks, not vibe-coding. Explain
+reasoning, not just finished code we can't defend at evaluation. Flag
+tradeoffs. Ask before assuming.
+
+Before helping: ask me which of the 5 team members you're talking to, so
+you can tailor explanations to their specific service.
+← Back to overview
+--- END OF team-and-roles.html ---
+--- START OF team-workflow-and-prereqs.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+05 — Workflow & Prereqs
+How we work, and what everyone needs before week 1.
+Git & enterprise workflow
+Kept minimal on purpose, but each piece answers something the subject or evaluation sheet explicitly checks for — not process for its own sake.
+Practice
+What we do
+Why (cited)
+Interview angle
+Branching
+Short-lived feature branches per service, merged via PR
+Subject III.2: "clear work distribution across the team"
+"How do you manage feature branches on a team" — near-universal engineering question
+Commits
+Conventional Commits (feat:, fix:, docs:, chore:)
+Subject III.2: "clear commit messages describing the changes"
+Real ecosystem tie-in (semantic-release, changelogs) — shows release-hygiene awareness
+Reviews
+1 approval required, reviewer rotates across the team
+Eval sheet "Teamwork Evidence": "team members can explain each other's work"
+Answers "tell me about mentoring/reviewing others' code" with a real example
+Board
+Jira (Free tier — up to 10 users, Scrum/Kanban boards), set up by Hamza. GitHub Projects stays the zero-setup fallback if the team prefers not to add a second tool.
+Subject II.1.2: "task organization... shared document to track who does what"
+Jira is the single most recognized PM-tool name in interviews — instantly understood by any interviewer
+Decisions log
+One shared DECISIONS.md, one bullet per architecture call
+Eval sheet "Technical Decisions": team must justify choices
+ADR-style logs are a real senior-engineer habit — "how do you document decisions" comes up at staff level
+CI
+gitleaks (secret scan) + Docker build check on every PR + Dependabot
+Eval sheet "Environment Variables": credentials never in the repo
+Concrete answer to "how do you prevent secret leaks" — DevSecOps / shift-left security
+Git history
+Commits from all 5 members, distributed — not one person committing everyone's work
+Eval sheet "Git History": "reflect genuine teamwork, not just one person committing"
+Evidence for "tell me about working on a team" behavioral questions
+What actually goes in DECISIONS.md
+Not a diary — one line per real architecture choice, so anyone (including an evaluator) can see why something is the way it is without asking. Format: date, decision, one-line reason.
+2026-07-27 — Chose NestJS over Express for gateway/auth/reporting.
+  Reason: DI + guards give us RBAC enforcement almost for free;
+  Express would mean hand-rolling middleware for the same result.
+
+2026-08-03 — Sentiment scoring stays on the pre-selected top-10,
+  not the full comment set. Reason: keeps the Gemini call cheap
+  and within free-tier rate limits; full-set scoring adds cost
+  with no visible benefit to the report.
+The rule for everyone
+Everyone learns the baseline. Then everyone owns a territory. The 2 prep weeks exist so all 5 people can read (not necessarily write expert-level) any service in the codebase — because two evaluation criteria explicitly quiz different members about the whole project, not just their own slice. After that, each person specializes and goes deep on their own service for the 8-week build.
+Prep curriculum — what all 5 people should know
+Foundations first, then languages, then frameworks, then the concepts that tie the whole project together. Goal is "can read it and discuss it," not mastery.
+HTML & CSS (+ Tailwind)
+Know: semantic tags, the box model, flexbox/grid basics — and Tailwind's utility-class approach, since that's what the frontend actually uses instead of hand-written CSS files.
+<div class="flex items-center gap-2 p-4 rounded-lg bg-slate-800">
+  <span class="text-sm text-slate-400">Status:</span>
+  <span class="font-mono text-teal-400">running</span>
+</div>
+Git & branching
+Know: branch/checkout, stage/commit, push, opening a PR, and resolving a basic merge conflict. Don't assume this is obvious — it's the one thing that blocks everything else if it's shaky.
+git checkout -b feature/scraper-svc-reddit-ingest
+git add .
+git commit -m "feat(scraper): add subreddit search mode"
+git push -u origin feature/scraper-svc-reddit-ingest
+# then open a PR on GitHub against main
+TypeScript / JavaScript
+The language under both NestJS and Next.js. Know: types/interfaces, async/await, arrow functions, destructuring.
+interface ScrapeJob {
+  id: string;
+  orgId: string;
+  status: "queued" | "running" | "done" | "failed";
+}
+
+async function getJob(id: string): Promise<ScrapeJob> {
+  const res = await fetch(`/api/jobs/${id}`);
+  return res.json();
+}
+Python
+Powers scraper-svc and analysis-svc. Know: type hints, async functions, Pydantic models.
+from pydantic import BaseModel
+
+class ScrapeRequest(BaseModel):
+    org_id: str
+    subreddit: str
+    keyword: str | None = None
+
+async def start_scrape(req: ScrapeRequest) -> dict:
+    return {"status": "queued", "org_id": req.org_id}
+Next.js (React)
+Know: function components, useState/useEffect, props — plus one Next.js- specific rule: components using state, WebSockets, or charts need "use client" at the top of the file, since Next.js renders on the server by default.
+"use client";
+
+function JobStatus({ jobId }) {
+  const [status, setStatus] = useState("queued");
+
+  useEffect(() => {
+    const socket = new WebSocket(`/ws/jobs/${jobId}`);
+    socket.onmessage = (e) => setStatus(JSON.parse(e.data).status);
+    return () => socket.close();
+  }, [jobId]);
+
+  return <span>{status}</span>;
+}
+Also on the frontend: shadcn/ui (accessible Tailwind components, copied into the repo via its CLI, not installed as a package) and a light touch of GSAP for animation polish — full reasoning on Architecture &Stack.
+NestJS
+Know: modules, controllers, providers (services), dependency injection.
+@Controller("jobs")
+export class JobsController {
+  constructor(private jobsService: JobsService) {}
+
+  @Get(":id")
+  getJob(@Param("id") id: string) {
+    return this.jobsService.findOne(id);
+  }
+}
+FastAPI
+Know: path operations, dependency injection, async routes.
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/jobs/{job_id}")
+async def get_job(job_id: str):
+    return {"id": job_id, "status": "running"}
+Docker & Docker Compose
+Know: images vs. containers, volumes, the layer-caching trick (deps before source).
+# deps layer first — cached unless package.json changes
+COPY package*.json ./
+RUN npm install
+# source last — editing code doesn't bust the deps cache
+COPY . .
+System design — the vocabulary
+Not code — concepts everyone should be able to explain in a sentence, so any team member can discuss the whole architecture, not just their own service.
+Term
+In one sentence
+Microservice
+An independently deployable service that owns one responsibility
+and talks to others over the network, not a function call.
+API contract
+The agreed shape of a request/response between two services,
+decided up front so both sides can build in parallel against a stub.
+Message queue
+A buffer (Redis/BullMQ here) that lets one service hand off
+work to another without waiting for it to finish right away.
+Reverse proxy / WAF
+A layer in front of the app (Nginx + ModSecurity here)
+that inspects or filters traffic before it reaches your code.
+RBAC
+Deciding what a user can see or do based on an assigned role, not their
+identity directly.
+Embeddings / vector search
+Turning text into a list of numbers that captures
+meaning, so "similar meaning" can be found by comparing numbers instead of
+exact text — what makes RAG's retrieval step work.
+SOLID — the vocabulary, tied to this project, not textbook examples
+Came up early in planning as a priority — here's where each letter is actually visible in what's being built, not an abstract definition.
+Letter
+Means
+Where it's real here
+S — Single Responsibility
+A class/service does one thing
+The 5-service
+split itself — scraper-svc only scrapes, analysis-svc only analyzes
+O — Open/Closed
+Extend behavior without modifying existing code
+The
+"Beyond the MVP" monitoring feature on User Journey —
+reuses BullMQ's scheduling and the existing mailer without touching either
+L — Liskov Substitution
+A subtype should be swappable for its base type
+A future TwitterScraperStrategy should slot in wherever
+RedditScraperStrategy is used today, without breaking callers
+I — Interface Segregation
+Don't force a dependency on methods you don't
+need
+A notification consumer shouldn't need to know about job-queue internals
+to receive an event
+D — Dependency Inversion
+Depend on abstractions, not concrete
+implementations
+Contract-first development itself — every service builds
+against the agreed API shape from week 1, not another service's actual code
+Business domain — the vocabulary
+Theory before code — what the product's output actually means, so everyone can explain what problem it solves, not just how it's built.
+Term
+In one sentence
+SWOT
+Strengths / Weaknesses / Opportunities / Threats — a structured way to
+summarize a competitive or market position from raw discussion.
+Blue Ocean Strategy (Four Actions)
+Eliminate / Reduce / Raise / Create — a
+framework for finding underserved gaps rather than competing head-on in a
+crowded market.
+Data → Insight → Wisdom
+Raw comments are data; a sentiment score is insight
+(what people feel); a SWOT synthesis is wisdom (what to actually do) — full
+version on User Journey.
+Competitive / market intelligence
+The general practice of researching a
+market or competitor through public conversation instead of paid research —
+the whole product's premise.
+PRD (Product Requirements Doc)
+A document defining problem, goals, non-goals,
+requirements, and success criteria for a product. This site already covers
+that ground across Idea & Pitch, [User Journey](user-
+journey.html), and Modules & Scoring — a separate
+formal PRD isn't needed unless the Product Owner specifically wants one
+compiled.
+Briefly, for context only (not everyone needs to write this)
+Tool
+What it's for
+PostgreSQL + pgvector
+Relational data + vector similarity search for RAG, one
+DB, org_id on every table
+Redis + BullMQ
+Job queue: queue.add("scrape", { orgId, subreddit }) — a
+worker picks it up when free
+PRAW
+Reddit's official API wrapper — reddit.subreddit("x").search("y")
+Vault
+Secrets are fetched at runtime, never hardcoded or committed
+Prometheus + Grafana
+Prometheus scrapes metrics from each service on a timer;
+Grafana turns those metrics into dashboards — so everyone can recognize what's
+on screen even without owning it
+Parallel work — the short version
+Agree contracts in week 1 → build against stubs in parallel → integrate for real at the marked sync weeks. Full week-by-week breakdown on Timeline &Milestones.
+← Back to overview
+--- END OF team-workflow-and-prereqs.html ---
+--- START OF timeline-and-milestones.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+04 — Timeline & Milestones
+Ten weeks. Nobody waits on anybody.
+2 prep weeks, then an 8-week build clock (the part that counts as "the project") — starting Monday, July 13, 2026, running through Sunday, September 20, 2026.
+Dates below assume a start on July 13 and hold weeks to Monday–Sunday. If the actual kickoff slips, shift every date by the same amount — the week order and content don't change, only the calendar under them.
+How we avoid blocking each other
+The trick isn't working on different pages — it's contract-firstdevelopment : before anyone writes real logic, the team agrees on the API shape between services (request/response schemas, endpoint names, event names on the queue). Once that contract exists, everyone can build against a stub of the other person's service (a fake endpoint returning realistic dummy data) instead of waiting for the real thing to exist. Real integration happens later, at planned sync points — swapping the stub for the real service is usually a small change if the contract was honored.
+Example: gateway-svc can be built entirely against a fake analysis-svc that always returns a canned SWOT report shape, weeks before the real RAG pipeline exists. When analysis-svc is ready, you swap the URL — nothing about gateway-svc's code needs to change if the response shape matches what was agreed in week 1.
+Known risks — watch these, don't try to solve them today:
+1. Skill variance. The 2-week prep assumes everyone can reach a reading- level baseline fast. If someone's genuinely new to these tools, pair them with a stronger teammate from week 1 instead of relying on solo self-study catching them up in time.
+2. Reddit approval timing. Registering early (see W1 below) helps, but there's no guaranteed turnaround. If approval is still pending by W2, have a small pre-scraped sample dataset ready so scraper-svc's downstream consumers (analysis-svc, the dashboard) aren't fully blocked.
+3. Gemini free-tier limits. Use Flash/Flash-Lite, not Pro, and don't enable billing on the project — full reasoning on Architecture &Stack.
+Meeting cadence — every 3 days
+Short, not a status theater — 15-20 minutes, same agenda every time so it stays fast:
+What shipped since last sync (one line each)
+Any blockers — and specifically, did anyone's API contract change? (this is the one that catches integration problems early, before W4/W7's sync points)
+Next 3-day goal, per person
+Log outcomes in Jira (or GitHub Projects) as the meeting happens, not after — keeps the board honest without extra overhead.
+Week-by-week
+W-2Jul 13–19ALL
+Shared prep — Docker & docker-compose fundamentals, Git workflow practice on a throwaway repo, Postgres schema/relations basics. Full curriculum on the Workflow & Prereqs page.
+W-1Jul 20–26ALL
+Shared prep — NestJS fundamentals (modules, controllers, DI, guards, WebSocket gateways) and FastAPI fundamentals (routers, Pydantic, async), since service ownership isn't finalized yet. Everyone leaves knowing enough to read any part of the eventual codebase.
+W1Jul 27–Aug 2SYNC
+Contracts + skeleton. Staff idea-validation presentation. Agree API contracts between all 5 services (even in a shared doc/OpenAPI file). Repo/CI/docker-compose skeleton, DB schema draft, auth-svc baseline stub. Also register the Reddit API app (script-type, at reddit.com/prefs/apps) this week, not later — approval isn't always instant, see Architecture &Stack. Who: Youssef defines the gateway contract; Hamza sets up repo/CI/Jira; Oussama drafts the DB schema; Mehdi starts auth-svc baseline; Madani registers the Reddit app.
+W2–3Aug 3–16PARALLEL
+Core services standing up independently against stubs: scraper-svc ingesting Reddit, gateway routing, org/RBAC working end-to-end. Who: Madani on scraper- svc/PRAW; Youssef on gateway routing; Mehdi on auth-svc org/RBAC; Hamza on frontend skeleton + Docker/CI; Oussama on the database schema, live.
+W4Aug 17–23INTEGRATION
+Real-time + notifications + job queue wired for real between scraper-svc → analysis-svc → gateway. The service owners on this pipeline sync directly this week — the one point where "parallel" pauses. Who: Madani and Youssef sync directly (scraper→analysis→gateway is their shared boundary); everyone else keeps building against the stub until this lands.
+W5Aug 24–30PARALLEL
+RAG + Gemini pipeline in analysis-svc: sentiment scoring, embeddings, the enriched top-10, the SWOT/Blue-Ocean skill-file synthesis, and the follow-up- question retrieval endpoint (see Data Lifecycle). Who: Youssef, solo on this — the one week with no natural pairing, flagged deliberately.
+W6Aug 31–Sep 6PARALLEL
+Analytics dashboard + export + bulk-CSV upload. Who: Hamza on the dashboard (Recharts/TanStack Query); Oussama on export (reporting-svc); Madani on bulk- CSV upload (scraper-svc's own input surface).
+W7Sep 7–13INTEGRATION + TRIAGE
+WAF/Vault hardening, backup/DR script, OAuth+2FA, stripe-mock, Prometheus/Grafana, email verification, GDPR. Checkpoint: anything not clearly demo-ready gets cut here (see the cut order on Modules &Scoring) — a claimed-but-broken module scores the same as an uncut one, so there's no reason to risk showing it live. Who: Madani on WAF/Vault; Oussama on backup/DR; Mehdi on OAuth/2FA/email verification; Hamza on Prometheus/Grafana; GDPR split between Mehdi (mailer) and Oussama (data export/deletion queries).
+W8Sep 14–20ALL
+Freeze. No new features. README finalization, demo rehearsal (docker compose up on the actual evaluation machine), module verification dry-run where anyone can be asked about any part of the system.
+Next: Workflow & Prereqs →
+--- END OF timeline-and-milestones.html ---
+--- START OF user-journey.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html) User Journey [Team & Roles](team-and- roles.html) Notes Glossary
+08 — User Journey
+One founder. One afternoon. One real decision.
+Data Lifecycle shows what the system does. This page shows what a real person experiences — the version to use when pitching staff or convincing the team this solves something real, not just something technically interesting.
+Meet Amine. Solo founder, building a small SaaS tool for freelancers. No research team, no marketing agency, no three spare hours a day to scroll Reddit — but he knows his future customers are already there, complaining about the tools they use today. He just needs to hear it without reading every thread himself.
+What he does, step by step
+01Sign in
+He logs in. One click via 42/Google OAuth, or email and password if that's how his org set up. He lands straight on his organization's dashboard — his org's data, nobody else's.
+02New job
+He picks what to investigate. Clicks "New Job." A simple form asks what to look into, and how:
+Mode
+What it does
+Example
+Keyword
+Search all of Reddit for a term or phrase
+"invoicing app"
+Subreddit / Community
+Monitor one whole community over time
+r/freelance
+Post
+Deep-dive one specific thread that's already getting attention
+a
+viral complaint thread
+User
+Watch what one specific Redditor says publicly
+a competitor's
+founder, active under their own handle
+Amine picks Subreddit and types r/freelance.
+03Submit
+He submits it, and doesn't babysit it. The job shows "queued," then "running," right there on the page — no refreshing, no guessing. He tabs over to something else.
+04Notified
+A notification lands. A few minutes later: "Your report on r/freelance is ready." He clicks it.
+05The dashboard
+He sees the shape of the conversation, not a pile of comments. A sentiment chart shows the community leans frustrated specifically on invoicing tools. Below it, a plain-language SWOT-style summary — pulled from the ten most- upvoted comments in the thread, not every comment, the ones people actually agreed with.
+06Export
+He takes it with him. One click, and it's a CSV or PDF he can drop into a deck for a co-founder, an investor update, or his own product roadmap.
+Data → insight → wisdom
+The reason this is worth building, in one line: raw comments are data. A sentiment score is insight — it tells you what people feel. The SWOT-style synthesis is wisdom — it answers the question Amine actually came in with: so what should I do about this? Most tools stop at data or insight. This one is built to reach the third step.
+The obvious question: why not just ask ChatGPT?
+Amine could open ChatGPT or Claude right now, turn on web search or deep research, and type almost the same question. Worth answering honestly, not defensively — here's what he'd actually get, and where it falls short of what this platform gives him.
+Dimension
+ChatGPT / deep research
+This platform
+Depth
+Samples a handful of search results and snippets — a search engine returns maybe 10 results per query, a research agent runs a few dozen searches total
+Full multi-mode extraction: whole nested comment trees, an entire subreddit's history, not a sample
+Time
+A one-off snapshot — ask again next week, and it starts over from scratch
+Every job is stored; trend-over-time is a chart, not a re-prompt
+Shared with the team
+Lives in one person's chat history
+One org-wide dashboard — anyone on the team sees the same data, filters it, exports it
+Traceability
+Cites a few links; doesn't hand you the ranked data behind its own summary
+Every insight traces back to the actual top-10-upvoted comments that produced it
+Fits into a workflow
+A chat window — re-triggering it means a human retyping the question
+A Public API — can be scheduled, or called from another tool entirely
+Cost at repeat use
+Every re-ask repeats the whole search-and-read cost, with nothing reused
+The expensive step (scraping + embedding) runs once and is reused; only the cheap synthesis step reruns
+When ChatGPT is genuinely the right call: for a single, one-time gut check — "what do people generally think about X, right now" — a deep-research session is fast and perfectly fine. No need to pretend otherwise. This platform's edge only shows up once the question becomes recurring , needs to be shared across a team, or needs to be trusted enough to trace back tosource — exactly the three things a single chat session doesn't persist.
+Beyond the MVP: monitoring & alerts
+Worth naming clearly, and keeping clearly separate from the 8-week build: this is not in the MVP and shouldn't be claimed as a module — it's a roadmap answer to have ready if staff or the team asks "where does this go next?"
+Right now, Amine has to come back and check the dashboard himself. The natural next step — likely a paid tier — is that he "watches" a keyword, subreddit, or post instead of scraping it once. The same pipeline reruns on a schedule, and if a new run's synthesis surfaces a Threat or Opportunity that wasn't therelast time — the same SWOT categories already in the MVP's report, not a new concept — it emails him immediately. He doesn't have to be staring at the dashboard for it to matter.
+Why ChatGPT structurally can't do this, not just doesn't do it today: a chat session is reactive — it answers when asked, then stops existing. It isn't a standing background process, and it has no way to notice something changed three weeks later and email you unprompted. Monitoring isn't a bigger prompt; it's a different kind of product — one that runs when nobody's asking it to.
+Why it's cheap to add later, not a redesign: the pieces already exist from the MVP. BullMQ already supports scheduled/repeatable jobs, not just one-off ones. The mailer already exists (built for verification and GDPR). The sentiment pipeline already runs per job. "Monitoring mode" is just: mark a job recurring, diff each run's synthesis against the last one for the same target, and reuse the existing mailer if a Threat/Opportunity appears. No new services — a real example of building Open/Closed from day one: extend behavior later without touching what already works.
+Beyond the MVP: pricing tiers & AI fallback
+Brainstorming for later, not current scope — the MVP stays Gemini-only , as already decided. Recorded here so the thinking isn't lost, not because it needs building now.
+A natural 3-tier shape, once monitoring exists as a paid feature: Scout (free — limited jobs/month, no monitoring), Analyst (paid — more jobs, monitoring enabled), and Strategist (top tier — high volume, monitoring, priority processing). Names deliberately echo the Data → Insight → Wisdom arc above: a Scout gathers, an Analyst interprets, a Strategist acts on it. Model quality could scale with tier too — a cheaper/faster model on Scout, a stronger one on Strategist — though that's a further-out idea, not something to design now.
+AI fallback, if Gemini's free tier ever becomes a problem (rate limits, an outage, the free tier changing terms): OpenRouter is the well-documented option — one API key routing to 300+ models, including several genuinely free ones (DeepSeek R1, Llama 3.3 70B) at 20 req/min and 50–1000 req/day depending on account credit. If free tiers stop being enough, DeepSeek V4 Flash is the cheap paid fallback worth knowing about — around 0.14/0.28 per million tokens, roughly 35–100× cheaper than a flagship model, and it's genuinely what a lot of real production systems reach for when cost matters more than the last few points of quality. None of this needs deciding now — just worth knowing Gemini isn't a dead end if it ever becomes one.
+Why this matters for the pitch: staff and non-technical teammates don't need to see the queue or the embeddings to believe this is worth building — they need to see Amine get an answer he couldn't get in an afternoon of manual scrolling. Use this page for that conversation, and [Data Lifecycle](data- lifecycle.html) when the question turns technical.
+← Back to overview
+--- END OF user-journey.html ---
+--- START OF visibility-paradox.html ---
+ft_transcendence// Overview Idea & Pitch Architecture & Stack Modules &Scoring [Timeline & Milestones](timeline-and- milestones.html) Workflow & Prereqs Visibility Paradox [Data Lifecycle](data- lifecycle.html)
+06 — Add or Cut
+The Visibility Paradox.
+A module only earns its build time if someone can actually see the payoff — a demo audience, an evaluator, a recruiter reading the README. Something cheap and visible is an easy yes. Something expensive and invisible is the trap: real hours spent on a thing nobody in the room ever notices. This page sorts the 11 bonus-eligible modules from [Modules & Scoring](modules-and- scoring.html) onto that grid.
+The canvas
+High visibility · Low effort
+No-brainers. Build these no matter what.
+RBAC Notification System Sentiment Analysis OAuth (42)
+High visibility · Higher effort
+Worth the investment — don't skip just because it costs more.
+Analytics Dashboard
+Low visibility · Low effort
+Cheap filler. Fine to include, but don't expect it to land in a demo.
+Data Export/Import File Upload Backup + DR GDPR
+Low visibility · Higher effort
+The paradox. Real hours, nobody sees the payoff. Cut these first.
+2FA Monitoring (Prometheus+Grafana) *
+*** Monitoring is the one genuine exception, not a mistake in the grid.** To a casual demo audience, Grafana lives on a separate screen from the product — low visibility in the room. But to the specific audience you're optimizing for (DevOps/Infra recruiters), it's a real, checkable signal of infra maturity. Treat this as a judgment call, not an automatic cut: keep it if the defense audience or the portfolio narrative is technical; cut it first if you're purely optimizing for a slick live demo.
+Same list, as a table
+Module
+Effort
+Visibility
+Verdict
+RBAC
+Low
+Med-High
+Keep
+Notification System
+Low
+High
+Keep
+Sentiment Analysis
+Low
+High
+Keep
+OAuth (42)
+Low-Med
+Med-High
+Keep
+Analytics Dashboard
+Med-High
+Very High
+Keep
+Data Export/Import
+Low
+Medium
+Include if easy
+File Upload
+Low
+Medium
+Include if easy
+Backup + DR
+Low
+Low
+Include if easy
+GDPR
+Low
+Low
+Include if easy
+2FA
+Medium
+Low-Med
+Cut first
+Monitoring
+Medium
+Low* / High to technical audience
+Judgment call
+The mental model, in one line
+Effort tells you the cost. Visibility tells you whether anyone will ever collect on the payoff. A module is only safe to deprioritize if both are working against it — cheap-but-invisible is still fine to include; visible- but-expensive is still worth doing. Only expensive and invisible is the real trap.
+← Back to overview
+--- END OF visibility-paradox.html ---
+--- START OF youssef-personal.html ---
+Private — not linked from the team site
+Your two services, in detail.
+Everything below is written for you specifically — including the reasoning that deliberately stayed out of Team & Roles.
+The honest version of why you have two services: analysis-svc is the highest portfolio/interview-value piece on the whole project — RAG, embeddings, LLM synthesis is exactly what an AI-engineering application wants to see. gateway-svc is comparatively lighter (routing, JWT checks, WebSocket relay) — real work, but not a differentiator the same way. Taking both is defensible on workload grounds, but say it to the team yourself, in your own words, rather than let them notice later — that's the one thing worth being deliberate about here.
+gateway-svc — task checklist
+JWT validation middleware (verify tokens issued by auth-svc)
+Rate limiting on the Public API
+Public API: 5+ documented REST endpoints (jobs, orgs, reports minimum)
+WebSocket gateway — job status broadcast (queued/running/done), notification broadcast
+Routing to scraper-svc, analysis-svc, reporting-svc, auth-svc
+API contract definitions — you own the source of truth other services stub against in W1
+analysis-svc — task checklist
+Dequeue analyze jobs from BullMQ
+VADER sentiment scoring per comment
+sentence-transformers embeddings per comment, stored in pgvector
+Top-10 ranking by upvote score
+Context canvas enrichment (text, upvotes, thread context, inferred intent)
+skills/swot.md and skills/blue-ocean.md — two prompt templates, one Gemini call
+Gemini 2.5 Flash/Flash-Lite integration — retry/backoff on 429, billing disabled on the project
+RAG follow-up endpoint: embed question → pgvector similarity search (top-5) → Gemini answer. This is the part that makes the RAG module claim actually true — don't skip it under time pressure.
+Report storage, job status update, Redis pub/sub publish on completion
+Your weeks (from Timeline & Milestones)
+Week
+Focus
+W1 (Jul 27–Aug 2)
+Define the gateway API contract — everyone else stubs
+against this
+W2–3 (Aug 3–16)
+Gateway routing, JWT check, RBAC enforcement
+W4 (Aug 17–23)
+Sync with Madani — wire the real scraper→analysis→gateway
+pipeline
+W5 (Aug 24–30)
+Solo week — full analysis-svc build: sentiment, embeddings,
+skill-file synthesis, RAG follow-up endpoint. Heaviest single week on your
+plate; protect it.
+W7 (Sep 7–13)
+Integration/triage — help wherever the team's cut-order
+decisions land
+Your prep priority
+NestJS and FastAPI both, since you're the only one straddling both frameworks. Beyond the shared curriculum: LangChain/embeddings basics, pgvector similarity queries specifically (not just storage — you're the one who actually queries it), and Gemini's function-calling/structured-output patterns if the skill-file approach needs tightening later.
+Watch for
+W5 is a single-owner week with no pairing — if it slips, it slips the whole RAG module. Flag early if it's not going to land on time rather than absorbing it silently.
+The RAG follow-up endpoint is the one piece that turns pgvector from justified-but-unused into actually justified — don't let it get triaged away in W7 without a real conversation first, since cutting it means the RAG module claim gets materially weaker, not just smaller.
+Links out (not linked back in): [Architecture & Stack](architecture-and- stack.html), Data Lifecycle, Modules &Scoring.
+--- END OF youssef-personal.html ---
+
+✅ Navbar
+✅Hero
+✅Trusted By
+✅Problem
+✅Features
+✅Product Preview
+✅Workflow
+✅Analytics
+✅Testimonials
+✅Pricing
+✅FAQ
+Final CTA
+Footer
+
+about/
+│
+├── HeroSection
+├── MissionSection
+├── StorySection
+├── TeamSection
+├── CultureSection
+├── GallerySection
+├── ProcessSection
+├── TechnologiesSection
+├── ValuesSection
+├── StatisticsSection
+├── RoadmapSection
+├── CommunitySection
+├── FAQSection
+├── FinalCTASection
+└── FooterSection

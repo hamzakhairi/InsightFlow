@@ -1,0 +1,41 @@
+# =========================
+# Frontend (Next.js)
+# =========================
+
+front-end/node_modules/
+front-end/.next/
+front-end/out/
+front-end/build/
+front-end/dist/
+
+# Logs
+front-end/npm-debug.log*
+front-end/yarn-debug.log*
+front-end/yarn-error.log*
+front-end/pnpm-debug.log*
+front-end/*.log
+
+# Environment files
+front-end/.env
+front-end/.env.local
+front-end/.env.development.local
+front-end/.env.test.local
+front-end/.env.production.local
+
+# Cache
+front-end/.cache/
+front-end/.turbo/
+
+# TypeScript
+front-end/*.tsbuildinfo
+
+# Coverage
+front-end/coverage/
+
+# Editor
+front-end/.vscode/
+front-end/.idea/
+
+# OS files
+front-end/.DS_Store
+front-end/Thumbs.db
